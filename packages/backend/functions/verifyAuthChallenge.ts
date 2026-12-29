@@ -1,94 +1,71 @@
 import { VerifyAuthChallengeResponseTriggerHandler } from 'aws-lambda'
-import { CognitoIdentityServiceProvider } from 'aws-sdk'
+import fetch from 'node-fetch'
+import { usePasscode } from './passcodes'
 
-const cisp = new CognitoIdentityServiceProvider()
+// The teacher portal's one use answers for "Sign in devices" start with this.
+// An emailed passcode is digits only, so the two can not be confused.
+const DEVICE_GRANT = /^dsg_[\w-]{40,}$/
+
+// Cognito gives a trigger five seconds in total.
+const PORTAL_TIMEOUT = 3500
 
 export const handler: VerifyAuthChallengeResponseTriggerHandler = async (
   event
 ) => {
-  const PASSCODE_TIMEOUT = parseInt(process.env.PASSCODE_TIMEOUT || '180000')
-  const challenges = (event.request.privateChallengeParameters.challenge || '').split(';')
+  const answer = (event.request.challengeAnswer as unknown as string) || ''
 
-  console.log(`verifyAuthChallenge for ${event.userName} in ${event.userPoolId}, challenges=[${challenges}], answer=${event.request.challengeAnswer}, timeout=${PASSCODE_TIMEOUT}`)
-
-  var isValid = false
-  var matchedChallenge: string | null = null
-  for (var att of challenges) {
-    const [authChallenge, timestamp] = att.split(',')
-
-    // fail if any one of the parameters is missing
-    if (!authChallenge || !timestamp) {
-      isValid = false
-    }
-
-    // is the correct challenge and is not expired
-    if (
-      event.request.challengeAnswer === authChallenge &&
-      Date.now() <= Number(timestamp) + PASSCODE_TIMEOUT
-    ) {
-      isValid = true
-      matchedChallenge = att
-      break
-    }
-
-    isValid = false
+  // Never log a passcode or an answer: whoever reads the log could sign in.
+  if (DEVICE_GRANT.test(answer)) {
+    event.response.answerCorrect = await isDeviceGrant(userIdOf(event.request.userAttributes), answer)
+    console.log(`verifyAuthChallenge device sign-in for ${event.userName}: answerCorrect=${event.response.answerCorrect}`)
+    return event
   }
 
-  console.log(`verifyAuthChallenge result for ${event.userName}: answerCorrect=${isValid}, matched=${matchedChallenge}`)
-
-  event.response.answerCorrect = isValid
-
-  if (isValid && matchedChallenge) {
-    await removeUsedPasscode(
-      event.userPoolId,
-      event.userName,
-      matchedChallenge,
-      PASSCODE_TIMEOUT
-    )
-  }
-
+  event.response.answerCorrect =
+    (await usePasscode(event.userPoolId, event.userName, answer)) === 'ok'
+  console.log(`verifyAuthChallenge passcode for ${event.userName}: answerCorrect=${event.response.answerCorrect}`)
   return event
 }
 
-// the passcode is single use, remove it from the list along with the expired ones
-async function removeUsedPasscode(
-  userPoolId: string,
-  username: string,
-  matchedChallenge: string,
-  timeout: number
-) {
+// The same order the portal and the app use to name an account.
+function userIdOf(attributes: { [key: string]: string }): string {
+  return attributes['preferred_username'] || attributes['custom:preferred_username'] || attributes['sub'] || ''
+}
+
+// Asks the teacher portal whether it issued this answer for this account.
+// Asking uses the answer up. No answer from the portal means no.
+async function isDeviceGrant(userId: string, answer: string): Promise<boolean> {
+  const url = process.env.DEVICE_SIGN_IN_VERIFY_URL
+  const secret = process.env.DEVICE_SIGN_IN_SECRET
+  if (!url || !secret || !userId) {
+    console.error('verifyAuthChallenge device sign-in is not configured')
+    return false
+  }
+  let timer: NodeJS.Timeout | undefined
   try {
-    // read the current value instead of the one captured when the challenge was
-    // created, so a passcode issued in the meantime doesn't get wiped
-    const resp = await cisp
-      .adminGetUser({ UserPoolId: userPoolId, Username: username })
-      .promise()
-    const current =
-      resp.UserAttributes?.find(a => a.Name === 'custom:authChallenge')?.Value || ''
-    const remaining = current.split(';').filter(item => {
-      if (item === matchedChallenge) {
-        return false
-      }
-      const timestamp = Number(item.split(',')[1])
-      return timestamp + timeout > Date.now()
-    })
-
-    console.log(`removing used passcode for ${username}: [${current}] -> [${remaining.join(';')}]`)
-
-    await cisp
-      .adminUpdateUserAttributes({
-        UserAttributes: [
-          {
-            Name: 'custom:authChallenge',
-            Value: remaining.join(';'),
-          },
-        ],
-        UserPoolId: userPoolId,
-        Username: username,
-      })
-      .promise()
+    const response = await Promise.race([
+      fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${secret}`,
+        },
+        body: JSON.stringify({ user_id: userId, answer }),
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('the portal did not answer in time')), PORTAL_TIMEOUT)
+      }),
+    ])
+    if (!response.ok) {
+      console.error(`verifyAuthChallenge device sign-in: the portal answered ${response.status}`)
+      return false
+    }
+    const result = (await response.json()) as { valid?: unknown }
+    return result.valid === true
   } catch (e) {
-    // the sign in already succeeded, don't fail it because the cleanup failed
-    console.error(`failed to remove used passcode for ${username}`, e)
+    console.error(`verifyAuthChallenge device sign-in: ${(e as Error).message}`)
+    return false
+  } finally {
+    if (timer) clearTimeout(timer)
   }
 }

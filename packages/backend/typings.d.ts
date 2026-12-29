@@ -6,6 +6,11 @@ declare namespace NodeJS {
     USER_POOL_ID: string
     PASSCODE_TIMEOUT: string
     AUTHENTICATION_CODE: string // code to protect functions from unauthorized access
+
+    // "Sign in devices" in the teacher portal: where to check an answer, and the shared secret
+    DEVICE_SIGN_IN_VERIFY_URL?: string
+    DEVICE_SIGN_IN_SECRET?: string
+
     FIREBASE_DYNAMIC_LINK_KEY: string
     FIREBASE_DYNAMIC_LINK_URL: string
 

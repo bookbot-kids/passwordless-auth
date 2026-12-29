@@ -118,8 +118,6 @@ export const handler: APIGatewayProxyHandler = async (event) => {
       magicLink = await generateFirebaseDeeplink(appId, email, authChallenge, userId);
     }
 
-    console.log(`deeplink ${magicLink}`);
-
       // send email
     await sendEmail(magicLink, email, authChallenge, language)
 
