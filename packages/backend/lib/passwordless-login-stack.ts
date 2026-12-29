@@ -11,6 +11,9 @@ export class PasswordlessAuthStack extends cdk.Stack {
     const postAuthentication = lambda(this, 'postAuthentication', {timeout: defaultFunctionTimeout})
     const verifyAuthChallenge = lambda(this, 'verifyAuthChallenge', { timeout: defaultFunctionTimeout })
       .addEnvironment('PASSCODE_TIMEOUT', process.env.PASSCODE_TIMEOUT)
+      // "Sign in devices" in the teacher portal. Unset: that sign-in is refused, passcodes still work.
+      .addEnvironment('DEVICE_SIGN_IN_VERIFY_URL', process.env.DEVICE_SIGN_IN_VERIFY_URL || '')
+      .addEnvironment('DEVICE_SIGN_IN_SECRET', process.env.DEVICE_SIGN_IN_SECRET || '')
 
     // User Pool and client
     const userPool = new cg.UserPool(this, 'usersPool', {
